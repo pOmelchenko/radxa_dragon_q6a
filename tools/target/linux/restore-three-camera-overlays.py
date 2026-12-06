@@ -12,8 +12,7 @@ import tempfile
 
 ESP = Path("/boot/efi")
 COMPATIBLE = Path("/proc/device-tree/compatible")
-EXPECTED = ("ar0234-cam2.dtbo", "ar0234-cam3-100khz.dtbo", "q6a-btt-tft50-display.dtbo",
-            "q6a-btt-tft50-power.dtbo", "q6a-cam1-innomaker-imx296.dtbo")
+CAMERA_OVERLAYS = {"ar0234-cam2.dtbo", "ar0234-cam3-100khz.dtbo", "q6a-cam1-innomaker-imx296.dtbo"}
 RETIRED = ("imx519-cam3.dtbo", "imx519-cam3-clock-test-100k.dtbo")
 
 
@@ -87,14 +86,21 @@ def repair(esp, token, kernel, apply, backup_root=Path("/var/backups")):
          "Unexpected base device tree path")
     selected = fields(original, "devicetree-overlay")
     desired = [path for path in selected if path not in retired]
-    need(desired == [prefix + name for name in EXPECTED], "Unexpected camera or display overlay list")
-    active = {path.name for path in catalog.glob("*.dtbo")}
-    need(active - set(RETIRED) == set(EXPECTED), "Unexpected enabled overlay catalog")
+    catalog_order = sorted(path.name for path in catalog.glob("*.dtbo") if path.name not in RETIRED)
+    need(len(desired) == len(catalog_order) and set(desired) == {prefix + name for name in catalog_order},
+         "Unexpected enabled overlay catalog")
+    need(CAMERA_OVERLAYS.issubset(catalog_order), "Missing required camera overlay")
+    entry_order = [path.removeprefix(prefix) for path in desired]
+    # Keep the EFI order and also check a rebuild from the active catalog.
+    orders = [entry_order]
+    if catalog_order != entry_order:
+        orders.append(catalog_order)
     with tempfile.TemporaryDirectory() as work:
         candidate = Path(work) / "three-cameras.dtb"
-        subprocess.run(["fdtoverlay", "-i", images / "qcs6490-radxa-dragon-q6a.dtb", "-o", candidate,
-                        *(catalog / name for name in EXPECTED)], check=True)
-        validate(candidate)
+        for order in orders:
+            subprocess.run(["fdtoverlay", "-i", images / "qcs6490-radxa-dragon-q6a.dtb", "-o", candidate,
+                            *(catalog / name for name in order)], check=True)
+            validate(candidate)
 
     updates = {}
     for entry in entries.glob("*.conf"):
@@ -140,7 +146,7 @@ def repair(esp, token, kernel, apply, backup_root=Path("/var/backups")):
         publish(entry, content)
     for source in archives:
         source.unlink()
-    need(tuple(sorted(path.name for path in catalog.glob("*.dtbo"))) == EXPECTED,
+    need(sorted(path.name for path in catalog.glob("*.dtbo")) == catalog_order,
          "Overlay catalog changed unexpectedly")
     os.sync()
     print("Restored the three-camera selection. The alternate IMX519 entries use the saved overlays.", flush=True)
