@@ -1,0 +1,288 @@
+Subject: media: qcom: camss: publish each sensor when it binds
+
+On the Dragon Q6A an enabled Device Tree endpoint can refer to an
+unplugged camera. A missing async match prevents the root notifier
+from completing, leaving every detected sensor without a CAMSS link.
+
+Register internal nodes during probe. Expose each sensor node and
+publish its immutable link in the bound callback, under the media
+graph mutex. Register the new node individually so that a bind error
+does not unregister existing camera nodes through the bulk API.
+
+Base: radxa/kernel a50eb5b71984bd82b49cd5d31b1e2eb5505c6512
+Package: radxa-pkg/linux-qcom 7.0.11-7
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4773,52 +4773,55 @@
+ 	struct camss *camss = container_of(async, struct camss, notifier);
+ 	struct camss_async_subdev *csd =
+ 		container_of(asd, struct camss_async_subdev, asd);
+-	u8 id = csd->interface.csiphy_id;
+-	struct csiphy_device *csiphy = &camss->csiphy[id];
+-
+-	csiphy->cfg.csi2 = &csd->interface.csi2;
+-	subdev->host_priv = csiphy;
+-
+-	return 0;
++	struct media_entity *sensor = &subdev->entity;
++	unsigned int id = csd->interface.csiphy_id;
++	struct csiphy_device *csiphy;
++	struct media_entity *input;
++	unsigned int pad;
++	int ret;
++
++	if (id >= camss->res->csiphy_num)
++		return -EINVAL;
++
++	csiphy = &camss->csiphy[id];
++	input = &csiphy->subdev.entity;
++
++	for (pad = 0; pad < sensor->num_pads; pad++) {
++		if (sensor->pads[pad].flags & MEDIA_PAD_FL_SOURCE)
++			break;
++	}
++	if (pad == sensor->num_pads) {
++		dev_err(camss->dev, "No source pad in external entity\n");
++		return -EINVAL;
++	}
++
++	/*
++	 * A sensor described in firmware may be physically absent. Publish
++	 * this path when its sensor binds instead of waiting for all sensors.
++	 * The async core unregisters this subdevice if binding fails.
++	 */
++	ret = v4l2_device_register_subdev_node(subdev);
++	if (ret)
++		return ret;
++
++	mutex_lock(&camss->media_dev.graph_mutex);
++	ret = media_create_pad_link(sensor, pad, input, MSM_CSIPHY_PAD_SINK,
++				    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
++	if (!ret)
++		csiphy->cfg.csi2 = &csd->interface.csi2;
++	mutex_unlock(&camss->media_dev.graph_mutex);
++
++	if (ret)
++		camss_link_err(camss, sensor->name, input->name, ret);
++
++	return ret;
+ }
+ 
+ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
+ {
+ 	struct camss *camss = container_of(async, struct camss, notifier);
+-	struct v4l2_device *v4l2_dev = &camss->v4l2_dev;
+-	struct v4l2_subdev *sd;
+-
+-	list_for_each_entry(sd, &v4l2_dev->subdevs, list) {
+-		struct csiphy_device *csiphy = sd->host_priv;
+-		struct media_entity *input, *sensor;
+-		unsigned int i;
+-		int ret;
+-
+-		if (!csiphy)
+-			continue;
+-
+-		input = &csiphy->subdev.entity;
+-		sensor = &sd->entity;
+-
+-		for (i = 0; i < sensor->num_pads; i++) {
+-			if (sensor->pads[i].flags & MEDIA_PAD_FL_SOURCE)
+-				break;
+-		}
+-		if (i == sensor->num_pads) {
+-			dev_err(camss->dev,
+-				"No source pad in external entity\n");
+-			return -EINVAL;
+-		}
+-
+-		ret = media_create_pad_link(sensor, i, input,
+-					    MSM_CSIPHY_PAD_SINK,
+-					    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
+-		if (ret < 0) {
+-			camss_link_err(camss, sensor->name, input->name, ret);
+-			return ret;
+-		}
+-	}
+-
++
++	/* Some sensors have a child notifier for lenses or flash devices. */
+ 	return v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+ }
+ 
+@@ -5038,6 +5041,10 @@
+ 		goto err_v4l2_device_unregister;
+ 
+ 	ret = camss_link_entities(camss);
++	if (ret < 0)
++		goto err_register_subdevs;
++
++	ret = v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+ 	if (ret < 0)
+ 		goto err_register_subdevs;
+ 
+diff --git a/drivers/media/v4l2-core/v4l2-dev.c b/drivers/media/v4l2-core/v4l2-dev.c
+--- a/drivers/media/v4l2-core/v4l2-dev.c
++++ b/drivers/media/v4l2-core/v4l2-dev.c
+@@ -203,7 +203,8 @@
+ #if defined(CONFIG_MEDIA_CONTROLLER)
+ 	if (v4l2_dev->mdev && vdev->vfl_dir != VFL_DIR_M2M) {
+ 		/* Remove interfaces and interface links */
+-		media_devnode_remove(vdev->intf_devnode);
++		if (vdev->intf_devnode)
++			media_devnode_remove(vdev->intf_devnode);
+ 		if (vdev->entity.function != MEDIA_ENT_F_UNKNOWN)
+ 			media_device_unregister_entity(&vdev->entity);
+ 	}
+diff --git a/drivers/media/v4l2-core/v4l2-device.c b/drivers/media/v4l2-core/v4l2-device.c
+--- a/drivers/media/v4l2-core/v4l2-device.c
++++ b/drivers/media/v4l2-core/v4l2-device.c
+@@ -188,64 +188,76 @@
+ 	kfree(vdev);
+ }
+ 
++static int v4l2_device_add_subdev_node(struct v4l2_subdev *sd, bool read_only)
++{
++	struct v4l2_device *v4l2_dev = sd->v4l2_dev;
++	struct video_device *vdev;
++	int err;
++
++	if (!(sd->flags & V4L2_SUBDEV_FL_HAS_DEVNODE) || sd->devnode)
++		return 0;
++
++	vdev = kzalloc_obj(*vdev);
++	if (!vdev)
++		return -ENOMEM;
++
++	video_set_drvdata(vdev, sd);
++	strscpy(vdev->name, sd->name, sizeof(vdev->name));
++	vdev->dev_parent = sd->dev;
++	vdev->v4l2_dev = v4l2_dev;
++	vdev->fops = &v4l2_subdev_fops;
++	vdev->release = v4l2_device_release_subdev_node;
++	vdev->ctrl_handler = sd->ctrl_handler;
++	if (read_only)
++		set_bit(V4L2_FL_SUBDEV_RO_DEVNODE, &vdev->flags);
++	sd->devnode = vdev;
++	err = __video_register_device(vdev, VFL_TYPE_SUBDEV, -1, 1, sd->owner);
++	if (err < 0) {
++		sd->devnode = NULL;
++		kfree(vdev);
++		return err;
++	}
++#if defined(CONFIG_MEDIA_CONTROLLER)
++	if (v4l2_dev->mdev) {
++		struct media_link *link;
++
++		if (!vdev->intf_devnode)
++			return -ENOMEM;
++
++		mutex_lock(&v4l2_dev->mdev->graph_mutex);
++		sd->entity.info.dev.major = VIDEO_MAJOR;
++		sd->entity.info.dev.minor = vdev->minor;
++		link = media_create_intf_link(&sd->entity,
++					      &vdev->intf_devnode->intf,
++					      MEDIA_LNK_FL_ENABLED |
++					      MEDIA_LNK_FL_IMMUTABLE);
++		mutex_unlock(&v4l2_dev->mdev->graph_mutex);
++		if (!link)
++			return -ENOMEM;
++	}
++#endif
++	return 0;
++}
++
++int v4l2_device_register_subdev_node(struct v4l2_subdev *sd)
++{
++	if (!IS_ENABLED(CONFIG_VIDEO_V4L2_SUBDEV_API))
++		return 0;
++
++	return v4l2_device_add_subdev_node(sd, false);
++}
++EXPORT_SYMBOL_GPL(v4l2_device_register_subdev_node);
++
+ int __v4l2_device_register_subdev_nodes(struct v4l2_device *v4l2_dev,
+ 					bool read_only)
+ {
+-	struct video_device *vdev;
+ 	struct v4l2_subdev *sd;
+ 	int err;
+ 
+-	/* Register a device node for every subdev marked with the
+-	 * V4L2_SUBDEV_FL_HAS_DEVNODE flag.
+-	 */
+ 	list_for_each_entry(sd, &v4l2_dev->subdevs, list) {
+-		if (!(sd->flags & V4L2_SUBDEV_FL_HAS_DEVNODE))
+-			continue;
+-
+-		if (sd->devnode)
+-			continue;
+-
+-		vdev = kzalloc_obj(*vdev);
+-		if (!vdev) {
+-			err = -ENOMEM;
++		err = v4l2_device_add_subdev_node(sd, read_only);
++		if (err)
+ 			goto clean_up;
+-		}
+-
+-		video_set_drvdata(vdev, sd);
+-		strscpy(vdev->name, sd->name, sizeof(vdev->name));
+-		vdev->dev_parent = sd->dev;
+-		vdev->v4l2_dev = v4l2_dev;
+-		vdev->fops = &v4l2_subdev_fops;
+-		vdev->release = v4l2_device_release_subdev_node;
+-		vdev->ctrl_handler = sd->ctrl_handler;
+-		if (read_only)
+-			set_bit(V4L2_FL_SUBDEV_RO_DEVNODE, &vdev->flags);
+-		sd->devnode = vdev;
+-		err = __video_register_device(vdev, VFL_TYPE_SUBDEV, -1, 1,
+-					      sd->owner);
+-		if (err < 0) {
+-			sd->devnode = NULL;
+-			kfree(vdev);
+-			goto clean_up;
+-		}
+-#if defined(CONFIG_MEDIA_CONTROLLER)
+-		sd->entity.info.dev.major = VIDEO_MAJOR;
+-		sd->entity.info.dev.minor = vdev->minor;
+-
+-		/* Interface is created by __video_register_device() */
+-		if (vdev->v4l2_dev->mdev) {
+-			struct media_link *link;
+-
+-			link = media_create_intf_link(&sd->entity,
+-						      &vdev->intf_devnode->intf,
+-						      MEDIA_LNK_FL_ENABLED |
+-						      MEDIA_LNK_FL_IMMUTABLE);
+-			if (!link) {
+-				err = -ENOMEM;
+-				goto clean_up;
+-			}
+-		}
+-#endif
+ 	}
+ 	return 0;
+ 
+diff --git a/include/media/v4l2-device.h b/include/media/v4l2-device.h
+--- a/include/media/v4l2-device.h
++++ b/include/media/v4l2-device.h
+@@ -173,6 +173,16 @@
+  *	case, it will do nothing.
+  */
+ void v4l2_device_unregister_subdev(struct v4l2_subdev *sd);
++
++/**
++ * v4l2_device_register_subdev_node - Expose one registered subdevice.
++ * @sd: subdevice already registered with its V4L2 device.
++ *
++ * Other subdevice nodes are unaffected. On failure, the caller must
++ * unregister @sd if it is aborting its bind, including when a device
++ * node was allocated before creating the media interface link failed.
++ */
++int __must_check v4l2_device_register_subdev_node(struct v4l2_subdev *sd);
+ 
+ /**
+  * __v4l2_device_register_subdev_nodes - Registers device nodes for
