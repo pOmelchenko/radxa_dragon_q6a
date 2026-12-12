@@ -11,5 +11,15 @@
 файлов, последовательность действий и признаки успешного результата.
 Аппаратная проверка фиксируется отдельно от CI и сборки.
 
-Ближайшие дополнения: аппаратные маршруты EDL с macOS/Linux, публичный комплект
-файлов прошивки, расширение Android `/data`, настройка Ethernet и камеры.
+The [Android storage guide](../guides/android-data-capacity.md) records the verified
+`/data` capacity on the tested Toshiba UFS. See the [camera notes](cameras.md)
+for board observations and the camera packages for device-specific work.
+
+## Qualification issues
+
+- Host and recovery checks · [#7](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/7) · [#8](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/8)
+- Firmware inventory · [#9](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/9)
+- Ethernet baseline · [#10](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/10)
+
+Check the linked issues for scope, prerequisites and current decisions.
+Only the documented test configuration carries a hardware result.
