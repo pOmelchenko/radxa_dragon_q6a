@@ -1,5 +1,10 @@
 # Конфигурация и проверка решений
 
+## J10 touch wake
+
+The [2026-12-18 report](j10-wake-2026-12-18.md) covers a greeter prototype
+and one locked desktop wake on a running Q6A.
+
 ## Совместный захват с трёх камер
 
 На Q6A с ядром `7.0.11-7-qcom` проверены два совместных прогона RAW10 и

@@ -6,6 +6,10 @@
 
 ## Linux
 
+The experimental [J10 wake service](linux/j10-wake/README.md) wakes a
+blank DSI display on a physical tap at the GDM greeter or local Wayland
+desktop. Installation is optional and includes rollback instructions.
+
 [`linux/install-ufs-active-policy.sh`](linux/install-ufs-active-policy.sh)
 устанавливает настройку питания для Toshiba `THGJFCT2T84BAKCB` на Q6A.
 Проверены Linux BIOS 260916 и ядро Radxa OS R2 `6.18.2-3-qcom`.
