@@ -20,6 +20,7 @@ for board observations and the camera packages for device-specific work.
 - Host and recovery checks · [#7](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/7) · [#8](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/8)
 - Firmware inventory · [#9](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/9)
 - Ethernet baseline · [#10](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/10)
+- [J10 touch wake](../../tools/target/linux/j10-wake/README.md) · [#12](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/12)
 
 Check the linked issues for scope, prerequisites and current decisions.
 Only the documented test configuration carries a hardware result.

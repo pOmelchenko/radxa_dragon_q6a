@@ -1,0 +1,26 @@
+[Unit]
+Description=Wake the blank Q6A Wayland display on a J10 touchscreen tap
+After=display-manager.service systemd-modules-load.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/q6a-j10-touch-wake.py
+TimeoutStartSec=20
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+DevicePolicy=closed
+DeviceAllow=/dev/input/by-path/platform-a94000.i2c-event r
+DeviceAllow=/dev/uinput w
+
+[Install]
+WantedBy=graphical.target
