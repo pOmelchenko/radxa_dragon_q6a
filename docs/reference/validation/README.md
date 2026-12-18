@@ -2,8 +2,9 @@
 
 ## J10 touch wake
 
-The [2026-12-18 report](j10-wake-2026-12-18.md) covers a greeter prototype
-and one locked desktop wake on a running Q6A.
+The [2026-12-18 report](j10-wake-2026-12-18.md) covers the Waveshare 35H
+and BTT Pi TFT50. It distinguishes a first idle fade from a short blank
+while the session is already locked.
 
 ## Совместный захват с трёх камер
 

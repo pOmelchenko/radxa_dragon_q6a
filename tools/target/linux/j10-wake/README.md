@@ -48,13 +48,16 @@ cat /sys/class/drm/card*-DSI-*/dpms /sys/class/drm/card*-DSI-*/enabled
 loginctl show-session "$(loginctl show-seat seat0 -p ActiveSession --value)" -p Class -p LockedHint
 ```
 
-Use the status and the physical image together. At each of GDM, a locked
-desktop and an unlocked desktop, wait for a natural blank, tap once and
-check that the appropriate image appears. Confirm a locked session stays
-locked. Repeat after a short second blank and after a cold start. Confirm
-the same behavior with the network disconnected and a local recovery
-method available. A software report of DSI on cannot establish visible
-output. Test the LED backlight separately. System suspend is outside scope.
+After a natural blank, check the backlight and wait for the service to
+report that it is armed. Tap once and wait five seconds without a second
+touch. Record whether the image appears and a locked session stays locked.
+DSI on alone cannot establish visible output.
+
+Test the first fade at GDM, the first blank after login and a short
+repeat blank while locked separately. If the desktop can blank while
+unlocked, record that case separately too. Keep the existing lock policy.
+Record whether each run followed a restart or a cold start. System
+suspend is outside scope.
 
 To undo a pilot update, run `sudo /usr/bin/python3 -I -B manage.py revert`.
 To remove J10 wake entirely, use `sudo /usr/bin/python3 -I -B manage.py rollback`
@@ -64,6 +67,7 @@ previous wake services recorded during the first installation.
 ## Evidence
 
 The [Q6A validation record](../../../../docs/reference/validation/j10-wake-2026-12-18.md)
-separates the greeter prototype from the installed desktop test.
+distinguishes the 35H prototypes from the installed service on both
+the 35H and TFT50.
 [Issue 12](https://github.com/pOmelchenko/radxa_dragon_q6a/issues/12)
-tracks the remaining physical checks.
+records the scope and acceptance evidence.
