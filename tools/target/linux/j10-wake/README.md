@@ -53,6 +53,11 @@ report that it is armed. Tap once and wait five seconds without a second
 touch. Record whether the image appears and a locked session stays locked.
 DSI on alone cannot establish visible output.
 
+On the 35H, recurring colored stripes were visible even with DSI
+suspended. Check for light or patterns during the blank interval.
+Do not switch off the shared 3.3 V rail to blank the panel. It also
+supplies the GT911 touchscreen.
+
 Test the first fade at GDM, the first blank after login and a short
 repeat blank while locked separately. If the desktop can blank while
 unlocked, record that case separately too. Keep the existing lock policy.
