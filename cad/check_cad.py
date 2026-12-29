@@ -247,10 +247,42 @@ def export_compact(work):
     return probe
 
 
+def component_placements(step, root, poses):
+    """Follow OCCT placement relationships from each root occurrence to its model and frame."""
+    def links(kind, pattern):
+        return dict(re.findall(r"(#\d+)\s*=\s*" + kind + pattern, step))
+
+    shapes = links("PRODUCT_DEFINITION_SHAPE", r"\('[^']*','[^']*',\s*(#\d+)\)")
+    definitions = links("PRODUCT_DEFINITION", r"\('[^']*','[^']*',\s*(#\d+),")
+    versions = links("PRODUCT_DEFINITION_FORMATION", r"\('[^']*','[^']*',\s*(#\d+)\)")
+    products = links("PRODUCT", r"\(\s*'([^']*)'")
+    usages = {key: (ref, product) for key, ref, product in re.findall(
+        r"(#\d+)\s*=\s*NEXT_ASSEMBLY_USAGE_OCCURRENCE\('\d+',\s*'([^']+)',"
+        r"\s*'[^']*',\s*#\d+,\s*(#\d+),", step)}
+    transforms = {key: (source, target) for key, source, target in re.findall(
+        r"(#\d+)\s*=\s*ITEM_DEFINED_TRANSFORMATION\('','',\s*(#\d+),\s*(#\d+)\)", step)}
+    relations = links(r"\(\s*REPRESENTATION_RELATIONSHIP",
+                      r"\('','',\s*#\d+,\s*" + root + r"\)\s*"
+                      r"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION\((#\d+)\)")
+    result = {}
+    for relation, shape in re.findall(
+            r"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION\((#\d+),\s*(#\d+)\)", step):
+        if relation not in relations:
+            continue
+        ref, product = usages[shapes[shape]]
+        source, target = transforms[relations[relation]]
+        if ref in result:
+            raise ValueError(f"Duplicate root reference {ref}.")
+        result[ref] = (products[versions[definitions[product]]], poses[source], poses[target])
+    if len(result) != len(poses) - 1:
+        raise ValueError("Missing or unexpected root component placements.")
+    return result
+
+
 def placements(path):
     """Read each KiCad root placement as an origin, Z axis and X reference direction."""
     step = path.read_text(encoding="utf-8")
-    axes = re.search(r"=\s*SHAPE_REPRESENTATION\('[^']*',\(([^)]+)\)", step)[1]
+    root, axes = re.search(r"(#\d+)\s*=\s*SHAPE_REPRESENTATION\('[^']*',\(([^)]+)\)", step).groups()
     ids = set(re.findall(r"#\d+", axes))
     # Resolve values rather than comparing exporter-specific entity numbers.
     layout = re.findall(
@@ -263,13 +295,13 @@ def placements(path):
         r"(#\d+)\s*=\s*(CARTESIAN_POINT|DIRECTION)\('',\s*\(([^)]*)\)\)", step)
     values = {(key, kind): tuple(map(float, s.split(",")))
               for key, kind, s in records if key in needed}
-    poses = [(values[point, "CARTESIAN_POINT"], values[z_axis, "DIRECTION"],
-              values[x_axis, "DIRECTION"]) for point, z_axis, x_axis in frames.values()]
-    if Counter(origin[2] for origin, _, _ in poses) != {0: 2, 1.615: 532, -0.015: 611}:
+    poses = {key: (values[point, "CARTESIAN_POINT"], values[z_axis, "DIRECTION"],
+                   values[x_axis, "DIRECTION"]) for key, (point, z_axis, x_axis) in frames.items()}
+    if Counter(origin[2] for origin, _, _ in poses.values()) != {0: 2, 1.615: 532, -0.015: 611}:
         raise ValueError(f"Check the component planes in {path.name}.")
     if "OPEN_SHELL(" in step or step.count("ADVANCED_FACE(") != 17170:
         raise ValueError(f"Check the solid geometry in {path.name}.")
-    return Counter(poses)
+    return component_placements(step, root, poses)
 
 
 def check_board(dxf, rebuild_compact):
