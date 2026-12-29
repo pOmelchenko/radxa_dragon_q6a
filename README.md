@@ -19,6 +19,7 @@
 | Установить Android 15 на Toshiba UFS 512 ГБ | [Android на UFS](docs/guides/android-ufs.md) |
 | Создать /data на весь доступный объём UFS | [Полный объём Android /data](docs/guides/android-data-capacity.md) |
 | Подключить UART, определить разъёмы и питание | [Аппаратный справочник](docs/reference/hardware.md) |
+| Q6A V1.21 CAD | [KiCad, FreeCAD and STEP mechanical reference](cad/README.md) |
 | Найти историю BIOS, источники файлов и контрольные суммы | [История BIOS](docs/reference/boot-firmware.md), [файлы прошивки](docs/reference/firmware-files.md) |
 
 [Полный каталог документации](docs/README.md) включает оригиналы Radxa,

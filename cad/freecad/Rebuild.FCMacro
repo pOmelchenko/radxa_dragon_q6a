@@ -1,0 +1,118 @@
+"""Build the Radxa Dragon Q6A clearance model from the KiCad 10 STEP export."""
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+import runpy
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Import
+import ImportGui
+import Part
+
+
+def read_layers(source):
+    """Keep global placements and STEP face colours when grouping component bodies."""
+    work = App.newDocument("Q6AImport")
+    layers = defaultdict(list)
+    try:
+        colours = {obj.Name: rgb for obj, rgb in Import.insert(str(source), work.Name)}
+        work.recompute()
+
+        def collect(obj, parent):
+            if obj.TypeId == "App::Part":
+                for child in obj.Group:
+                    collect(child, parent.multiply(obj.Placement))
+                return
+            shape = obj.Shape.copy()
+            shape.Placement = parent.multiply(shape.Placement)
+            label = obj.Label.rstrip("0123456789")
+            palette = [c[:3] for c in colours[obj.Name]]
+            # KiCad uses the lower face of the 1.51 mm dielectric as its origin.
+            # Put the bottom mask at zero, top mask at 1.60 mm. Keep the
+            # 35 um copper, allowing 10 um of mask above that plane.
+            dz = 0.045
+            if label.endswith("_PCB"):
+                group = "PCB"
+            elif label.endswith(("_pad", "_copper")):
+                group = "Pads"
+                palette = [(0.92, 0.73, 0.29)]
+            elif label.endswith(("_soldermask", "_silkscreen")):
+                if len(shape.Faces) != 1 or shape.BoundBox.ZLength > 1e-6:
+                    raise ValueError("Expected flat artwork on " + obj.Label)
+                z = round(shape.CenterOfMass.z, 6)
+                if label.endswith("_soldermask"):
+                    group = "Mask"
+                    palette = [(36/255, 95/255, 57/255)]
+                    depth = {-0.05: 0.045, 1.56: -0.045}[z]
+                else:
+                    group = "Legend"
+                    palette = [(0.055, 0.055, 0.055)]
+                    depth = {-0.075: 0.015, 1.585: -0.015}[z]
+                # Extrude into the board from the outside of each coating.
+                dz = (1.6 if z > 0 else 0) - z
+                if group == "Legend":
+                    dz -= depth
+                shape = shape.Faces[0].extrude(App.Vector(0, 0, depth))
+            else:
+                # The KiCad model origins sit 10 um above its artwork.
+                # Seat them on the new legend planes, including through pins.
+                if abs(parent.Base.z - 1.595) < 1e-6:
+                    group, dz = "Front", 0.020
+                elif abs(parent.Base.z + 0.085) < 1e-6:
+                    group, dz = "Rear", 0.070
+                else:
+                    raise ValueError("Unexpected mounting plane on " + obj.Label)
+            shape.translate(App.Vector(0, 0, dz))
+            if len(palette) == 1:
+                palette *= len(shape.Faces)
+            if not shape.Solids or len(palette) != len(shape.Faces):
+                raise ValueError("Invalid solids or colours on " + obj.Label)
+            layers[group].append((shape, palette))
+
+        for root in work.RootObjects:
+            collect(root, App.Placement())
+        return layers
+    finally:
+        App.closeDocument(work.Name)
+
+
+def rebuild(folder):
+    """Create a fresh document. Replace the module STEP only after re-import."""
+    source = folder / "step" / "pcb.step"
+    output = source.with_name("Radxa_Dragon_Q6A_V1_21.step")
+    layers = read_layers(source)
+    if (len(layers["PCB"]) != 1 or len(layers["Mask"]) != 3
+            or not layers["Legend"] or not layers["Pads"]):
+        raise ValueError("Include tracks, pads, solder mask and silkscreen in the KiCad export.")
+    if not layers["Front"] or not layers["Rear"]:
+        raise ValueError("Both sides must include components.")
+    doc = App.newDocument("DragonQ6A")
+    doc.Label = "Radxa Dragon Q6A V1.21"
+    parts = []
+    for group in ("PCB", "Pads", "Mask", "Legend", "Front", "Rear"):
+        obj = doc.addObject("Part::Feature", group)
+        obj.Shape = Part.makeCompound([s for s, _ in layers[group]])
+        obj.ViewObject.DisplayMode = "Shaded"
+        obj.ViewObject.DiffuseColor = [c for _, colours in layers[group] for c in colours]
+        parts.append(obj)
+    doc.PCB.addProperty("App::PropertyString", "SourceSHA256", "KiCad")
+    doc.PCB.SourceSHA256 = sha256(source.read_bytes()).hexdigest()
+    doc.recompute()
+    App.setActiveDocument(doc.Name)
+    Gui.getDocument(doc.Name).activeView().viewAxonometric()
+    Gui.getDocument(doc.Name).activeView().fitAll()
+    candidate = output.with_suffix(".new.step")
+    ImportGui.export(parts, str(candidate))
+    share_values = runpy.run_path(str(folder / "step_values.py"))["compact_step"]
+    share_values(candidate)
+    check = Part.read(str(candidate))
+    if (len(check.Solids) != sum(len(obj.Shape.Solids) for obj in parts)
+            or len(check.Faces) != sum(len(obj.Shape.Faces) for obj in parts)
+            or not check.isValid() or not all(s.isClosed() for s in check.Shells)):
+        raise ValueError("Re-import failed. Check the KiCad geometry.")
+    candidate.replace(output)
+    App.Console.PrintMessage(f"Exported {len(check.Solids)} solids to {output}\n")
+
+
+rebuild(Path(__file__).resolve().parent.parent)

@@ -1,0 +1,89 @@
+"""Check the Q6A compact STEP against the V1.21 board and connector datums."""
+
+from pathlib import Path
+
+import FreeCAD as App
+import Part
+
+
+def close(actual, expected, label):
+    """Allow one micron for exchange and numerical rounding."""
+    if abs(actual - expected) > 0.001:
+        raise ValueError(f"{label} measured {actual:.5f} mm, expected {expected:.5f} mm")
+
+
+def verify_bores(board, components, bounds):
+    for x in (3.5318, 61.5318):
+        for y in (3.4991, 52.4991):
+            start = App.Vector(x, y, -5)
+            probe = Part.makeCylinder(1.749, 26, start)
+            for part, box in zip(components, bounds):
+                if box.intersect(probe.BoundBox) and part.common(probe).Volume > 1e-5:
+                    raise ValueError(f"Mounting path obstructed at ({x}, {y})")
+            if board.common(probe).Volume > 1e-5:
+                raise ValueError(f"Undersized mounting hole at ({x}, {y})")
+            if board.common(Part.makeCylinder(1.751, 26, start)).Volume < 1e-5:
+                raise ValueError(f"Oversized mounting hole at ({x}, {y})")
+
+
+def verify_interfaces(components, bounds):
+    """Check the jack centre, RTC projection and the two heat sink lands."""
+    radii = set()
+    for part, box in zip(components, bounds):
+        if box.XMin > 48 and box.XMax < 59 and box.YMax < 12 and box.YMin < -1:
+            for face in part.Faces:
+                surface = face.Surface
+                if (isinstance(surface, Part.Cylinder) and abs(surface.Axis.y) > 0.999
+                        and surface.Radius > 1.25):
+                    close(surface.Center.x, 54.02271, "J17 axis X")
+                    close(surface.Center.z, 3.850, "J17 axis Z")
+                    radii.add(round(surface.Radius, 3))
+    if radii != {1.8, 3.0}:
+        raise ValueError("Check the J17 bore and bezel.")
+    for ref, x, y in (("U1", 44.873, 35.033), ("U2", 45.871, 20.546)):
+        top = max(b.ZMax for b in bounds if b.XMin < x < b.XMax and b.YMin < y < b.YMax)
+        close(top, 2.600, ref + " top")
+    # J18 is unpopulated. Check its 8.5 × 3.3 mm body outline on the rear.
+    if any(b.XMin < 49.413 and b.XMax > 40.913 and b.YMin < 5.08 and b.YMax > 1.78
+           and b.ZMin < -0.015 for b in bounds):
+        raise ValueError("J18 land pattern obstructed.")
+    rtc = min(b.ZMin for b in bounds if 78 < b.XMin < 85 and 23 < b.YMin < 31)
+    close(rtc, -3.700, "J11 underside")
+
+
+def verify_intersections(board, components, bounds):
+    """Include pairs of solids inside one connector. Tolerate face contact."""
+    active = []
+    for i, b in sorted(enumerate(bounds), key=lambda row: row[1].XMin):
+        part = components[i]
+        if b.ZMin < 1.59999 and b.ZMax > 0.00001 and board.common(part).Volume > 1e-5:
+            raise ValueError(f"Part intersects board at {b}")
+        active = [j for j in active if bounds[j].XMax > b.XMin + 1e-5]
+        for j in active:
+            a = bounds[j]
+            if (min(a.YMax, b.YMax) - max(a.YMin, b.YMin) <= 1e-5 or
+                    min(a.ZMax, b.ZMax) - max(a.ZMin, b.ZMin) <= 1e-5):
+                continue
+            if part.common(components[j]).Volume > 1e-5:
+                raise ValueError(f"Overlapping solids at {a} and {b}")
+        active.append(i)
+
+
+def verify(path):
+    model = Part.read(str(path))
+    if not model.isValid() or not all(shell.isClosed() for shell in model.Shells):
+        raise ValueError("Invalid geometry or open shells in the compact STEP.")
+    components = model.Solids
+    board = components.pop(max(range(len(components)), key=lambda i: components[i].BoundBox.XLength))
+    box = board.optimalBoundingBox(False)
+    close(box.XLength, 85, "PCB length")
+    close(box.YLength, 56, "PCB width")
+    close(box.ZLength, 1.60, "PCB thickness")
+    bounds = [part.optimalBoundingBox(False) for part in components]
+    verify_bores(board, components, bounds)
+    verify_interfaces(components, bounds)
+    verify_intersections(board, components, bounds)
+    App.Console.PrintMessage(f"Q6A datums, holes and {len(components)} component solids verified.\n")
+
+
+verify(Path(__file__).resolve().parents[1] / "step" / "Radxa_Dragon_Q6A_V1_21_Compact.step")
