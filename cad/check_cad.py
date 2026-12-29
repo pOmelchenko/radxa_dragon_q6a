@@ -248,22 +248,28 @@ def export_compact(work):
 
 
 def placements(path):
-    """Read the root assembly placement points of a KiCad 10 OCCT STEP file."""
+    """Read each KiCad root placement as an origin, Z axis and X reference direction."""
     step = path.read_text(encoding="utf-8")
     axes = re.search(r"=\s*SHAPE_REPRESENTATION\('[^']*',\(([^)]+)\)", step)[1]
     ids = set(re.findall(r"#\d+", axes))
-    # Each axis references a point. Multiple axes can now share the origin.
-    axes_to_points = re.findall(r"(#\d+)\s*=\s*AXIS2_PLACEMENT_3D\('',(#\d+),", step)
-    points = [p for i, p in axes_to_points if i in ids]
-    point_ids = set(points)
-    records = re.findall(r"(#\d+)\s*=\s*CARTESIAN_POINT\('',\(([^)]*)\)", step)
-    positions = {i: tuple(map(float, s.split(","))) for i, s in records if i in point_ids}
-    coords = [positions[p] for p in points]
-    if Counter(z for x, y, z in coords) != {0: 2, 1.615: 532, -0.015: 611}:
+    # Resolve values rather than comparing exporter-specific entity numbers.
+    layout = re.findall(
+        r"(#\d+)\s*=\s*AXIS2_PLACEMENT_3D\('',\s*(#\d+),\s*(#\d+),\s*(#\d+)\)", step)
+    frames = {key: (point, z_axis, x_axis) for key, point, z_axis, x_axis in layout if key in ids}
+    if frames.keys() != ids:
+        raise ValueError(f"Incomplete root placement in {path.name}.")
+    needed = {key for frame in frames.values() for key in frame}
+    records = re.findall(
+        r"(#\d+)\s*=\s*(CARTESIAN_POINT|DIRECTION)\('',\s*\(([^)]*)\)\)", step)
+    values = {(key, kind): tuple(map(float, s.split(",")))
+              for key, kind, s in records if key in needed}
+    poses = [(values[point, "CARTESIAN_POINT"], values[z_axis, "DIRECTION"],
+              values[x_axis, "DIRECTION"]) for point, z_axis, x_axis in frames.values()]
+    if Counter(origin[2] for origin, _, _ in poses) != {0: 2, 1.615: 532, -0.015: 611}:
         raise ValueError(f"Check the component planes in {path.name}.")
     if "OPEN_SHELL(" in step or step.count("ADVANCED_FACE(") != 17170:
         raise ValueError(f"Check the solid geometry in {path.name}.")
-    return Counter(coords)
+    return Counter(poses)
 
 
 def check_board(dxf, rebuild_compact):
